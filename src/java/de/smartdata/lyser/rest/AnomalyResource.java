@@ -182,7 +182,7 @@ public class AnomalyResource implements Serializable {
     @Produces(MediaType.APPLICATION_JSON)
     @SmartUserAuth
     @Operation(summary = "Overview",
-            description = "Checks all given attributes of several datasets with all detectors and delivers the most important anomaly category per time bucket (the finest of minute, hour, day and week that gives at most 60 buckets)")
+            description = "Checks all given attributes of several datasets with all detectors and delivers the most important anomaly category per time bucket and the periods in which each dataset has values (coverage). The bucket is the given one or the finest of minute, hour, day, week, month and year that gives at most 60 buckets.")
     @APIResponse(
             responseCode = "200",
             description = "Buckets and one row per dataset")
@@ -209,11 +209,20 @@ public class AnomalyResource implements Serializable {
         LocalDateTime startDate = this.parseDateTime(request == null ? null : request.start,
                 endDate == null ? null : endDate.minusDays(DEFAULT_PERIOD_DAYS));
         error += this.checkPeriod(startDate, endDate);
+        AnomalyOverview overview = null;
+        if (error.isEmpty()) {
+            try {
+                overview = new AnomalyOverview(startDate, endDate, request.bucket);
+            } catch (IllegalArgumentException ex) {
+                error += ex.getMessage();
+            }
+        }
         if (!error.isEmpty()) {
             rob.setStatus(Response.Status.BAD_REQUEST);
             rob.addErrorMessage(error.trim());
             return rob.toResponse();
         }
+        boolean withDetectors = request.detectors == null || request.detectors;
 
         String smartdataurl = request.smartdataurl == null ? "/SmartData" : request.smartdataurl;
         if (smartdataurl.startsWith("/")) {
@@ -222,25 +231,29 @@ public class AnomalyResource implements Serializable {
         String storage = request.storage == null ? "public" : request.storage;
 
         List<Map<String, List<AnomalyOverview.Event>>> eventsPerRow = new ArrayList<>();
+        List<List<AnomalyOverview.Event>> coveragePerRow = new ArrayList<>();
         List<String> errors = new ArrayList<>();
         for (OverviewRequest.Series curSeries : request.series) {
             Map<String, List<AnomalyOverview.Event>> events = new LinkedHashMap<>();
+            List<AnomalyOverview.Event> coverage = new ArrayList<>();
             String rowError = null;
             try {
                 Map<String, List<TimeValue>> series = new SeriesLoader().loadAll(smartdataurl, storage, curSeries.collection,
                         curSeries.filter == null ? List.of() : List.of(curSeries.filter),
                         curSeries.dateattribute == null ? "ts" : curSeries.dateattribute,
                         curSeries.attributes, startDate, endDate);
-                for (Map.Entry<String, List<TimeValue>> curEntry : series.entrySet())
-                    events.put(curEntry.getKey(), AnomalyOverview.analyse(curEntry.getValue()));
+                for (Map.Entry<String, List<TimeValue>> curEntry : series.entrySet()) {
+                    events.put(curEntry.getKey(), AnomalyOverview.analyse(curEntry.getValue(), withDetectors));
+                    coverage.addAll(AnomalyOverview.coverage(curEntry.getValue()));
+                }
             } catch (SmartDataAccessorException ex) {
                 rowError = "Could not load data: " + ex.getLocalizedMessage();
             }
             eventsPerRow.add(events);
+            coveragePerRow.add(coverage);
             errors.add(rowError);
         }
 
-        AnomalyOverview overview = new AnomalyOverview(startDate, endDate);
         List<Map<String, Object>> rows = new ArrayList<>();
         for (int rowIndex = 0; rowIndex < request.series.size(); rowIndex++) {
             OverviewRequest.Series curSeries = request.series.get(rowIndex);
@@ -272,6 +285,19 @@ public class AnomalyResource implements Serializable {
                 rowCells.add(cell);
             }
             row.put("cells", rowCells);
+            // Periods in which at least one attribute has values, cut to the period
+            List<Map<String, Object>> rowCoverage = new ArrayList<>();
+            for (AnomalyOverview.Event curPeriod : AnomalyOverview.union(coveragePerRow.get(rowIndex))) {
+                LocalDateTime from = curPeriod.from().isBefore(startDate) ? startDate : curPeriod.from();
+                LocalDateTime until = curPeriod.until().isAfter(endDate) ? endDate : curPeriod.until();
+                if (until.isAfter(from)) {
+                    Map<String, Object> period = new LinkedHashMap<>();
+                    period.put("from", from.toString());
+                    period.put("until", until.toString());
+                    rowCoverage.add(period);
+                }
+            }
+            row.put("coverage", rowCoverage);
             rows.add(row);
         }
 

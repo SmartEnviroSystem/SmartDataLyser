@@ -17,6 +17,10 @@ public class OverviewRequest {
     public String start;
     @Schema(description = "End of the period, default now", example = "2026-11-25T00:00")
     public String end;
+    @Schema(description = "Size of the columns: minute, hour, day, week, month or year. Default is the finest one with at most 60 columns", example = "month")
+    public String bucket;
+    @Schema(description = "If false only data and gaps are searched, no anomalies (faster). Default true", example = "false")
+    public Boolean detectors;
     @Schema(description = "One row of the overview per entry")
     public List<Series> series;
 

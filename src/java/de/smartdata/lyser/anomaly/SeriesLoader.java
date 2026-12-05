@@ -71,13 +71,18 @@ public class SeriesLoader {
             List<String> filters, String dateattribute, List<String> attributes,
             LocalDateTime start, LocalDateTime end) throws SmartDataAccessorException {
         SmartDataAccessor sda = new SmartDataAccessor();
+        // SmartDataAccessor leaves out values exactly at the start (filter gt), so
+        // one second more is loaded and cut off again: the period includes its start
         JsonArray data = sda.fetchData(smartdataurl, collection, storage,
                 dateattribute + "," + String.join(",", attributes), filters, dateattribute,
-                start, end, dateattribute + ",ASC", null);
+                start.minusSeconds(1), end, dateattribute + ",ASC", null);
         this.smartdataRequest = sda.getSmartdataRequest();
         Map<String, List<TimeValue>> series = new LinkedHashMap<>();
-        for (String curAttribute : attributes)
-            series.put(curAttribute, this.toSeries(data, dateattribute, curAttribute));
+        for (String curAttribute : attributes) {
+            List<TimeValue> curSeries = this.toSeries(data, dateattribute, curAttribute);
+            curSeries.removeIf(curValue -> curValue.time().isBefore(start));
+            series.put(curAttribute, curSeries);
+        }
         return series;
     }
 
