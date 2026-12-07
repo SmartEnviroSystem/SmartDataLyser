@@ -126,6 +126,15 @@ public class AnomalyOverview {
     }
 
     /**
+     * @return Start of the bucket before the first one. Values from there show
+     *  whether the first bucket is covered from its beginning (the value before
+     *  the start stands for its measure interval).
+     */
+    public LocalDateTime getLookbackStart() {
+        return truncate(this.buckets.get(0).minusNanos(1), this.bucketName);
+    }
+
+    /**
      * @return One of BUCKET_NAMES
      */
     public String getBucketName() {
@@ -140,20 +149,24 @@ public class AnomalyOverview {
      * @return Periods with data (normal), gaps (missing) and anomalies
      */
     public static List<Event> analyse(List<TimeValue> series) {
-        return analyse(series, true);
+        return analyse(series, automaticDetectors());
+    }
+
+    /**
+     * @return All detectors, every parameter determined from the data
+     */
+    public static List<AnomalyDetector> automaticDetectors() {
+        return List.of(new RateOfChangeDetector(null, null),
+                new FlatlineDetector(null, null, null), new OscillationDetector(null, null, null));
     }
 
     /**
      * @param series Values ordered by time
-     * @param withDetectors If false only data and gaps are searched (faster)
+     * @param detectors Detectors to run, an empty list only searches data and gaps (faster)
      * @return Periods with data (normal), gaps (missing) and anomalies
      */
-    public static List<Event> analyse(List<TimeValue> series, boolean withDetectors) {
+    public static List<Event> analyse(List<TimeValue> series, List<AnomalyDetector> detectors) {
         List<Event> events = runs(series, SeriesStatistics.medianIntervalSeconds(series));
-        if (!withDetectors)
-            return events;
-        List<AnomalyDetector> detectors = List.of(new RateOfChangeDetector(null, null),
-                new FlatlineDetector(null, null, null), new OscillationDetector(null, null, null));
         for (AnomalyDetector curDetector : detectors) {
             for (Anomaly curAnomaly : curDetector.detect(series))
                 events.add(new Event(curAnomaly.getFrom(), curAnomaly.getUntil(), category(curAnomaly)));

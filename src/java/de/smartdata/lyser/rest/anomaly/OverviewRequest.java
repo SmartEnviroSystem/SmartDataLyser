@@ -19,8 +19,22 @@ public class OverviewRequest {
     public String end;
     @Schema(description = "Size of the columns: minute, hour, day, week, month or year. Default is the finest one with at most 60 columns", example = "month")
     public String bucket;
-    @Schema(description = "If false only data and gaps are searched, no anomalies (faster). Default true", example = "false")
+    @Schema(description = "If false only data and gaps are searched, no anomalies. Then only the points in time are loaded (grouped in the database), which also works for raster data. Default true", example = "false")
     public Boolean detectors;
+    @Schema(description = "Expected seconds between two values, determined from the data if not given", example = "900")
+    public Long measurefreq;
+    @Schema(description = "Largest allowed change per minute, determined from the data if not given")
+    public Double maxdelta;
+    @Schema(description = "Minimum duration of a constant period in seconds, determined from the data if not given")
+    public Long minduration;
+    @Schema(description = "Allowed fluctuation of a constant period, determined from the data if not given")
+    public Double epsilon;
+    @Schema(description = "Number of values looked at together for jumping between extremes, default 10")
+    public Integer window;
+    @Schema(description = "Minimum number of direction changes within the window, default 4")
+    public Integer minchanges;
+    @Schema(description = "Minimum step size in percent of the value range, default 50")
+    public Double minamplitude;
     @Schema(description = "One row of the overview per entry")
     public List<Series> series;
 
@@ -37,7 +51,9 @@ public class OverviewRequest {
         public String filter;
         @Schema(description = "Date attribute", example = "ts")
         public String dateattribute;
-        @Schema(description = "Attributes holding measured values, all are checked", example = "[\"temperature\", \"humidity\"]")
+        @Schema(description = "Attributes holding measured values, all are checked. Not needed without detectors", example = "[\"temperature\", \"humidity\"]")
         public List<String> attributes;
+        @Schema(description = "Without detectors: only points in time where this attribute has a value count as data. Default every record", example = "temperature")
+        public String notnull;
     }
 }

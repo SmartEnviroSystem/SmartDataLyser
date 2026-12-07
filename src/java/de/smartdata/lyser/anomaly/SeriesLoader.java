@@ -87,6 +87,30 @@ public class SeriesLoader {
     }
 
     /**
+     * Loads only the distinct points in time with data, not the values. Fast
+     * and small also for collections with many values per point in time.
+     *
+     * @param notNullAttribute Only points in time where this attribute has a value, null for every record
+     * @return Points in time ordered by time, the value is the number of records at that time
+     * @throws SmartDataAccessorException if SmartData could not be accessed
+     */
+    public List<TimeValue> loadTimes(String smartdataurl, String storage, String collection,
+            List<String> filters, String dateattribute, String notNullAttribute,
+            LocalDateTime start, LocalDateTime end) throws SmartDataAccessorException {
+        List<String> allFilters = new ArrayList<>(filters);
+        if (notNullAttribute != null)
+            allFilters.add(notNullAttribute + ",nis");
+        SmartDataAccessor sda = new SmartDataAccessor();
+        // SmartData groups by the time attribute (unique), as in loadAll the start is included
+        JsonArray data = sda.fetchData(smartdataurl, collection, storage, null, allFilters, dateattribute,
+                start.minusSeconds(1), end, null, null, dateattribute);
+        this.smartdataRequest = sda.getSmartdataRequest();
+        List<TimeValue> times = this.toSeries(data, dateattribute, "avail_sets");
+        times.removeIf(curTime -> curTime.time().isBefore(start));
+        return times;
+    }
+
+    /**
      * Converts SmartData records into a series. Records without time or
      * numeric value are skipped and counted.
      *
