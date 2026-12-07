@@ -242,8 +242,16 @@ public class AnomalyOverview {
     public String[] project(List<Event> events) {
         String[] cells = new String[this.buckets.size()];
         Arrays.fill(cells, NODATA);
-        for (Event curEvent : events)
-            this.mark(cells, curEvent.from(), curEvent.until(), curEvent.category());
+        for (Event curEvent : events) {
+            // Every bucket on its own: a gap is only in the buckets of the values
+            // before and after it, the buckets in between have no data at all
+            if (MISSING.equals(curEvent.category())) {
+                this.mark(cells, curEvent.from(), curEvent.from(), MISSING);
+                this.mark(cells, curEvent.until(), curEvent.until(), MISSING);
+            } else {
+                this.mark(cells, curEvent.from(), curEvent.until(), curEvent.category());
+            }
+        }
         return cells;
     }
 

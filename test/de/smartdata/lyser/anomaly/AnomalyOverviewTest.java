@@ -164,6 +164,14 @@ public class AnomalyOverviewTest {
     }
 
     @Test
+    public void longGapOnlyInBucketsWithValues() {
+        // Last value before the gap on day 2, first value after it on day 4: day 3 has no values
+        String[] cells = new AnomalyOverview(START, START.plusDays(5))
+                .categorize(new SeriesBuilder().smooth(100).gap(2 * 96).smooth(5 * 96 - 292).build());
+        assertArrayEquals(new String[]{"normal", "missing", "nodata", "missing", "normal"}, cells);
+    }
+
+    @Test
     public void bucketWithoutValuesHasNoData() {
         String[] cells = categorizeThreeDays(new SeriesBuilder().smooth(96).build());
         assertArrayEquals(new String[]{"normal", "nodata", "nodata"}, cells);
