@@ -1,11 +1,13 @@
 package de.smartdata.lyser.anomaly;
 
 import java.time.DayOfWeek;
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -33,11 +35,18 @@ public class AnomalyOverview {
      * Most columns of the overview, the finest unit that stays within is used.
      */
     public static final int MAX_BUCKETS = 60;
+    /**
+     * Most columns when the bucket size is given.
+     */
+    public static final int MAX_GIVEN_BUCKETS = 1000;
+    /**
+     * Bucket sizes, from fine to coarse. Weeks start on Monday, months and years
+     * are calendar months and years.
+     */
+    public static final List<String> BUCKET_NAMES = List.of("minute", "hour", "day", "week", "month", "year");
 
-    private final LocalDateTime first;
-    private final Duration bucket;
     private final String bucketName;
-    private final List<LocalDateTime> buckets = new ArrayList<>();
+    private final List<LocalDateTime> buckets;
 
     /**
      * A period with data, a gap or an anomaly, found independent of the buckets.
@@ -47,28 +56,69 @@ public class AnomalyOverview {
     }
 
     public AnomalyOverview(LocalDateTime start, LocalDateTime end) {
-        // The finest of minutes, hours, days and weeks with at most MAX_BUCKETS columns
-        long seconds = Duration.between(start, end).toSeconds();
-        if (seconds <= MAX_BUCKETS * 60L) {
-            this.bucket = Duration.ofMinutes(1);
-            this.bucketName = "minute";
-            this.first = start.truncatedTo(ChronoUnit.MINUTES);
-        } else if (seconds <= MAX_BUCKETS * 3600L) {
-            this.bucket = Duration.ofHours(1);
-            this.bucketName = "hour";
-            this.first = start.truncatedTo(ChronoUnit.HOURS);
-        } else if (seconds <= MAX_BUCKETS * 86400L) {
-            this.bucket = Duration.ofDays(1);
-            this.bucketName = "day";
-            this.first = start.truncatedTo(ChronoUnit.DAYS);
+        this(start, end, null);
+    }
+
+    /**
+     * @param start Start of the period
+     * @param end End of the period (exclusive)
+     * @param bucketName One of BUCKET_NAMES, null chooses the finest one with
+     * at most MAX_BUCKETS columns
+     * @throws IllegalArgumentException if the bucket is unknown or gives more
+     * than MAX_GIVEN_BUCKETS columns
+     */
+    public AnomalyOverview(LocalDateTime start, LocalDateTime end, String bucketName) {
+        if (bucketName == null) {
+            List<LocalDateTime> found = null;
+            String foundName = null;
+            for (String curName : BUCKET_NAMES) {
+                found = createBuckets(start, end, curName, MAX_BUCKETS);
+                foundName = curName;
+                if (found.size() <= MAX_BUCKETS)
+                    break;
+            }
+            this.bucketName = foundName;
+            this.buckets = found;
         } else {
-            this.bucket = Duration.ofDays(7);
-            this.bucketName = "week";
-            LocalDateTime day = start.truncatedTo(ChronoUnit.DAYS);
-            this.first = day.minusDays(day.getDayOfWeek().getValue() - DayOfWeek.MONDAY.getValue());
+            if (!BUCKET_NAMES.contains(bucketName))
+                throw new IllegalArgumentException("Bucket >" + bucketName + "< is unknown, use one of " + BUCKET_NAMES + ".");
+            this.bucketName = bucketName;
+            this.buckets = createBuckets(start, end, bucketName, MAX_GIVEN_BUCKETS);
+            if (this.buckets.size() > MAX_GIVEN_BUCKETS)
+                throw new IllegalArgumentException("Bucket >" + bucketName + "< gives more than " + MAX_GIVEN_BUCKETS + " columns for this period.");
         }
-        for (LocalDateTime cur = this.first; cur.isBefore(end); cur = cur.plus(this.bucket))
-            this.buckets.add(cur);
+    }
+
+    /**
+     * @param max Stops after max + 1 buckets
+     */
+    private static List<LocalDateTime> createBuckets(LocalDateTime start, LocalDateTime end, String bucketName, int max) {
+        List<LocalDateTime> created = new ArrayList<>();
+        for (LocalDateTime cur = truncate(start, bucketName); cur.isBefore(end) && created.size() <= max; cur = next(cur, bucketName))
+            created.add(cur);
+        return created;
+    }
+
+    private static LocalDateTime truncate(LocalDateTime time, String bucketName) {
+        return switch (bucketName) {
+            case "minute" -> time.truncatedTo(ChronoUnit.MINUTES);
+            case "hour" -> time.truncatedTo(ChronoUnit.HOURS);
+            case "day" -> time.truncatedTo(ChronoUnit.DAYS);
+            case "week" -> time.truncatedTo(ChronoUnit.DAYS).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+            case "month" -> time.truncatedTo(ChronoUnit.DAYS).withDayOfMonth(1);
+            default -> time.truncatedTo(ChronoUnit.DAYS).withDayOfYear(1);
+        };
+    }
+
+    private static LocalDateTime next(LocalDateTime time, String bucketName) {
+        return switch (bucketName) {
+            case "minute" -> time.plusMinutes(1);
+            case "hour" -> time.plusHours(1);
+            case "day" -> time.plusDays(1);
+            case "week" -> time.plusWeeks(1);
+            case "month" -> time.plusMonths(1);
+            default -> time.plusYears(1);
+        };
     }
 
     public List<LocalDateTime> getBuckets() {
@@ -76,7 +126,7 @@ public class AnomalyOverview {
     }
 
     /**
-     * @return minute, hour, day or week
+     * @return One of BUCKET_NAMES
      */
     public String getBucketName() {
         return this.bucketName;
@@ -90,8 +140,34 @@ public class AnomalyOverview {
      * @return Periods with data (normal), gaps (missing) and anomalies
      */
     public static List<Event> analyse(List<TimeValue> series) {
+        return analyse(series, true);
+    }
+
+    /**
+     * @param series Values ordered by time
+     * @param withDetectors If false only data and gaps are searched (faster)
+     * @return Periods with data (normal), gaps (missing) and anomalies
+     */
+    public static List<Event> analyse(List<TimeValue> series, boolean withDetectors) {
+        List<Event> events = runs(series, SeriesStatistics.medianIntervalSeconds(series));
+        if (!withDetectors)
+            return events;
+        List<AnomalyDetector> detectors = List.of(new RateOfChangeDetector(null, null),
+                new FlatlineDetector(null, null, null), new OscillationDetector(null, null, null));
+        for (AnomalyDetector curDetector : detectors) {
+            for (Anomaly curAnomaly : curDetector.detect(series))
+                events.add(new Event(curAnomaly.getFrom(), curAnomaly.getUntil(), category(curAnomaly)));
+        }
+        return events;
+    }
+
+    /**
+     * Splits the series at gaps (steps longer than GAP_FACTOR times the measure interval).
+     *
+     * @return Runs of values (normal) and the gaps between them (missing)
+     */
+    private static List<Event> runs(List<TimeValue> series, long interval) {
         List<Event> events = new ArrayList<>();
-        long interval = SeriesStatistics.medianIntervalSeconds(series);
         int runStart = 0;
         for (int i = 1; i <= series.size(); i++) {
             boolean gap = i < series.size() && interval > 0
@@ -103,14 +179,45 @@ public class AnomalyOverview {
                 runStart = i;
             }
         }
-
-        List<AnomalyDetector> detectors = List.of(new RateOfChangeDetector(null, null),
-                new FlatlineDetector(null, null, null), new OscillationDetector(null, null, null));
-        for (AnomalyDetector curDetector : detectors) {
-            for (Anomaly curAnomaly : curDetector.detect(series))
-                events.add(new Event(curAnomaly.getFrom(), curAnomaly.getUntil(), category(curAnomaly)));
-        }
         return events;
+    }
+
+    /**
+     * Gets the periods in which the series has values. A value stands for its
+     * measure interval, so every run ends one interval after its last value.
+     *
+     * @param series Values ordered by time
+     * @return Periods with values, ordered by time
+     */
+    public static List<Event> coverage(List<TimeValue> series) {
+        long interval = SeriesStatistics.medianIntervalSeconds(series);
+        List<Event> covered = new ArrayList<>();
+        for (Event curRun : runs(series, interval)) {
+            if (NORMAL.equals(curRun.category()))
+                covered.add(new Event(curRun.from(), curRun.until().plusSeconds(interval), NORMAL));
+        }
+        return covered;
+    }
+
+    /**
+     * Joins periods that overlap or touch, e.g. the coverage of several attributes.
+     *
+     * @return Periods ordered by time
+     */
+    public static List<Event> union(List<Event> periods) {
+        List<Event> sorted = new ArrayList<>(periods);
+        sorted.sort(Comparator.comparing(Event::from));
+        List<Event> joined = new ArrayList<>();
+        for (Event curPeriod : sorted) {
+            Event last = joined.isEmpty() ? null : joined.get(joined.size() - 1);
+            if (last != null && !curPeriod.from().isAfter(last.until())) {
+                if (curPeriod.until().isAfter(last.until()))
+                    joined.set(joined.size() - 1, new Event(last.from(), curPeriod.until(), last.category()));
+            } else {
+                joined.add(curPeriod);
+            }
+        }
+        return joined;
     }
 
     /**
@@ -150,7 +257,11 @@ public class AnomalyOverview {
             cells[i] = worse(cells[i], category);
     }
 
+    /**
+     * @return Bucket holding the time, -1 before the first bucket
+     */
     private int index(LocalDateTime time) {
-        return (int) Math.floorDiv(Duration.between(this.first, time).toSeconds(), this.bucket.toSeconds());
+        int found = Collections.binarySearch(this.buckets, time);
+        return found >= 0 ? found : -found - 2;
     }
 }

@@ -42,6 +42,71 @@ public class AnomalyOverviewTest {
     }
 
     @Test
+    public void monthAndYearForLongPeriods() {
+        // 2 years: 24 calendar months instead of 105 weeks
+        AnomalyOverview twoYears = new AnomalyOverview(START, START.plusYears(2));
+        assertEquals("month", twoYears.getBucketName());
+        assertEquals(24, twoYears.getBuckets().size());
+        assertEquals(LocalDateTime.of(2026, 11, 1, 0, 0), twoYears.getBuckets().get(1));
+        // 6 years are more than 60 months: calendar years from 01.01.
+        AnomalyOverview sixYears = new AnomalyOverview(START, START.plusYears(6));
+        assertEquals("year", sixYears.getBucketName());
+        assertEquals(LocalDateTime.of(2026, 1, 1, 0, 0), sixYears.getBuckets().get(0));
+    }
+
+    @Test
+    public void givenBucket() {
+        LocalDateTime year = LocalDateTime.of(2026, 1, 1, 0, 0);
+        assertEquals(12, new AnomalyOverview(year, year.plusYears(1), "month").getBuckets().size());
+        // February 2026 has 28 days
+        assertEquals(28, new AnomalyOverview(year.plusMonths(1), year.plusMonths(2), "day").getBuckets().size());
+        assertEquals(24, new AnomalyOverview(year, year.plusDays(1), "hour").getBuckets().size());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void givenBucketWithTooManyColumns() {
+        new AnomalyOverview(START, START.plusYears(1), "minute");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void unknownBucket() {
+        new AnomalyOverview(START, START.plusDays(1), "fortnight");
+    }
+
+    @Test
+    public void monthBucketsHaveCalendarLength() {
+        // October has 31 days, the spike on 01.11. 12:30 belongs to the second month
+        String[] cells = new AnomalyOverview(START, START.plusMonths(3), "month")
+                .categorize(new SeriesBuilder().smooth(31 * 96 + 50).add(60).smooth(2000).build());
+        assertArrayEquals(new String[]{"normal", "outlier", "nodata"}, cells);
+    }
+
+    @Test
+    public void coverageEndsOneIntervalAfterLastValue() {
+        // 96 values from 00:00 to 23:45 cover the whole day
+        List<AnomalyOverview.Event> covered = AnomalyOverview.coverage(new SeriesBuilder().smooth(96).build());
+        assertEquals(List.of(period(0, 24)), covered);
+    }
+
+    @Test
+    public void coverageSplitsAtGaps() {
+        List<AnomalyOverview.Event> covered = AnomalyOverview.coverage(new SeriesBuilder().smooth(100).gap(20).smooth(100).build());
+        assertEquals(2, covered.size());
+        assertEquals(START.plusMinutes(100 * 15), covered.get(0).until());
+        assertEquals(START.plusMinutes(120 * 15), covered.get(1).from());
+    }
+
+    @Test
+    public void unionJoinsOverlappingAndTouchingPeriods() {
+        List<AnomalyOverview.Event> joined = AnomalyOverview.union(List.of(period(5, 15), period(0, 10), period(20, 30), period(30, 35)));
+        assertEquals(List.of(period(0, 15), period(20, 35)), joined);
+    }
+
+    private static AnomalyOverview.Event period(int fromHour, int untilHour) {
+        return new AnomalyOverview.Event(START.plusHours(fromHour), START.plusHours(untilHour), AnomalyOverview.NORMAL);
+    }
+
+    @Test
     public void minutesBetweenValuesAreNormal() {
         // Values every 15 minutes, minute buckets in between are filled
         String[] cells = new AnomalyOverview(START, START.plusMinutes(30)).categorize(new SeriesBuilder().smooth(3).build());
