@@ -162,16 +162,7 @@ public class AnomalyResource implements Serializable {
             @Parameter(description = "Minimum number of direction changes within the window, default 4") @QueryParam("minchanges") Integer minchanges,
             @Parameter(description = "Minimum step size in percent of the value range, default 50") @QueryParam("minamplitude") Double minamplitude) {
 
-        String error = "";
-        if (window != null && window < 3) {
-            error += "Parameter >window< must be at least 3. ";
-        }
-        if (minchanges != null && minchanges < 1) {
-            error += "Parameter >minchanges< must be at least 1. ";
-        }
-        if (minamplitude != null && (minamplitude <= 0 || minamplitude > 100)) {
-            error += "Parameter >minamplitude< must be between 0 and 100. ";
-        }
+        String error = this.checkOscillation(window, minchanges, minamplitude);
         return this.analyse(new OscillationDetector(window, minchanges, minamplitude), error,
                 smartdataurl, storage, collection, attribute, filters, dateattribute, startDateStr, endDateStr);
     }
@@ -192,6 +183,7 @@ public class AnomalyResource implements Serializable {
     public Response overview(OverviewRequest request) {
         ResponseObjectBuilder rob = new ResponseObjectBuilder();
         String error = "";
+        boolean withDetectors = request == null || request.detectors == null || request.detectors;
         if (request == null || request.series == null || request.series.isEmpty()) {
             error += "The request needs at least one entry in >series<. ";
         } else {
@@ -200,15 +192,25 @@ public class AnomalyResource implements Serializable {
                     error += "Collection >" + curSeries.collection + "< is missing or invalid. ";
                 if (curSeries.dateattribute != null && !SeriesLoader.isValidName(curSeries.dateattribute))
                     error += "Date attribute >" + curSeries.dateattribute + "< is invalid. ";
-                if (curSeries.attributes == null || curSeries.attributes.isEmpty()
-                        || !curSeries.attributes.stream().allMatch(SeriesLoader::isValidName))
+                // Without detectors only the points in time are loaded, no attributes are needed
+                if (withDetectors && (curSeries.attributes == null || curSeries.attributes.isEmpty()
+                        || !curSeries.attributes.stream().allMatch(SeriesLoader::isValidName)))
                     error += "Attributes of >" + curSeries.collection + "< are missing or invalid. ";
+                if (curSeries.notnull != null && !SeriesLoader.isValidName(curSeries.notnull))
+                    error += "Attribute >" + curSeries.notnull + "< is invalid. ";
             }
         }
         LocalDateTime endDate = this.parseDateTime(request == null ? null : request.end, LocalDateTime.now());
         LocalDateTime startDate = this.parseDateTime(request == null ? null : request.start,
                 endDate == null ? null : endDate.minusDays(DEFAULT_PERIOD_DAYS));
         error += this.checkPeriod(startDate, endDate);
+        if (request != null) {
+            error += this.checkPositive("measurefreq", request.measurefreq)
+                    + this.checkPositive("maxdelta", request.maxdelta)
+                    + this.checkPositive("minduration", request.minduration)
+                    + this.checkNotNegative("epsilon", request.epsilon)
+                    + this.checkOscillation(request.window, request.minchanges, request.minamplitude);
+        }
         AnomalyOverview overview = null;
         if (error.isEmpty()) {
             try {
@@ -222,7 +224,6 @@ public class AnomalyResource implements Serializable {
             rob.addErrorMessage(error.trim());
             return rob.toResponse();
         }
-        boolean withDetectors = request.detectors == null || request.detectors;
 
         String smartdataurl = request.smartdataurl == null ? "/SmartData" : request.smartdataurl;
         if (smartdataurl.startsWith("/")) {
@@ -237,14 +238,32 @@ public class AnomalyResource implements Serializable {
             Map<String, List<AnomalyOverview.Event>> events = new LinkedHashMap<>();
             List<AnomalyOverview.Event> coverage = new ArrayList<>();
             String rowError = null;
+            List<String> filters = curSeries.filter == null ? List.of() : List.of(curSeries.filter);
+            String dateattribute = curSeries.dateattribute == null ? "ts" : curSeries.dateattribute;
             try {
-                Map<String, List<TimeValue>> series = new SeriesLoader().loadAll(smartdataurl, storage, curSeries.collection,
-                        curSeries.filter == null ? List.of() : List.of(curSeries.filter),
-                        curSeries.dateattribute == null ? "ts" : curSeries.dateattribute,
-                        curSeries.attributes, startDate, endDate);
-                for (Map.Entry<String, List<TimeValue>> curEntry : series.entrySet()) {
-                    events.put(curEntry.getKey(), AnomalyOverview.analyse(curEntry.getValue(), withDetectors));
-                    coverage.addAll(AnomalyOverview.coverage(curEntry.getValue()));
+                if (!withDetectors) {
+                    // Only data and gaps: the distinct points in time are enough. SmartData groups
+                    // them in the database, so also raster data with thousands of values per point
+                    // in time stays small (loading all values would exhaust the memory).
+                    // Loaded from one bucket earlier, otherwise the first bucket only counts
+                    // from the first value on (e.g. 00:04) and looks partly covered.
+                    // The coverage is cut to the period below.
+                    List<TimeValue> times = new SeriesLoader().loadTimes(smartdataurl, storage, curSeries.collection,
+                            filters, dateattribute, curSeries.notnull, overview.getLookbackStart(), endDate);
+                    events.put(dateattribute, AnomalyOverview.analyse(times, List.of()));
+                    coverage.addAll(AnomalyOverview.coverage(times));
+                } else {
+                    Map<String, List<TimeValue>> series = new SeriesLoader().loadAll(smartdataurl, storage, curSeries.collection,
+                            filters, dateattribute, curSeries.attributes, startDate, endDate);
+                    for (Map.Entry<String, List<TimeValue>> curEntry : series.entrySet()) {
+                        // New detectors per series, the parameters determined from the data differ
+                        List<AnomalyDetector> detectors = List.of(
+                                new RateOfChangeDetector(request.maxdelta, request.measurefreq),
+                                new FlatlineDetector(request.minduration, request.epsilon, request.measurefreq),
+                                new OscillationDetector(request.window, request.minchanges, request.minamplitude));
+                        events.put(curEntry.getKey(), AnomalyOverview.analyse(curEntry.getValue(), detectors));
+                        coverage.addAll(AnomalyOverview.coverage(curEntry.getValue()));
+                    }
                 }
             } catch (SmartDataAccessorException ex) {
                 rowError = "Could not load data: " + ex.getLocalizedMessage();
@@ -381,6 +400,20 @@ public class AnomalyResource implements Serializable {
         if (!start.isBefore(end))
             return "Parameter >start< must be before >end<. ";
         return "";
+    }
+
+    private String checkOscillation(Integer window, Integer minchanges, Double minamplitude) {
+        String error = "";
+        if (window != null && window < 3) {
+            error += "Parameter >window< must be at least 3. ";
+        }
+        if (minchanges != null && minchanges < 1) {
+            error += "Parameter >minchanges< must be at least 1. ";
+        }
+        if (minamplitude != null && (minamplitude <= 0 || minamplitude > 100)) {
+            error += "Parameter >minamplitude< must be between 0 and 100. ";
+        }
+        return error;
     }
 
     private String checkPositive(String name, Number value) {

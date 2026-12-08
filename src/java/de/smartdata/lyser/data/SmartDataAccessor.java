@@ -1025,10 +1025,23 @@ public class SmartDataAccessor {
             String storage, String includes, List<String> filters,
             String dateattr, LocalDateTime start, LocalDateTime end,
             String order, Long limit) throws SmartDataAccessorException {
+        return this.fetchData(smartdataurl, collection, storage, includes, filters, dateattr, start, end, order, limit, null);
+    }
+
+    /**
+     * Like {@link #fetchData(String, String, String, String, List, String, LocalDateTime, LocalDateTime, String, Long)}
+     *
+     * @param unique Attribute SmartData groups the records by (one record per
+     * value with the number of records in avail_sets), null for all records
+     */
+    public JsonArray fetchData(String smartdataurl, String collection,
+            String storage, String includes, List<String> filters,
+            String dateattr, LocalDateTime start, LocalDateTime end,
+            String order, Long limit, String unique) throws SmartDataAccessorException {
 
         // Local direct db access
         Connection con = this.getConnection();
-        if (con != null && filters == null) {
+        if (con != null && filters == null && unique == null) {
             if (includes == null) {
                 includes = "*";
             }
@@ -1157,6 +1170,9 @@ public class SmartDataAccessor {
         }
         if (limit != null) {
             webTarget = webTarget.queryParam("size", limit);
+        }
+        if (unique != null) {
+            webTarget = webTarget.queryParam("unique", unique);
         }
 
         // Note request URI for documentation

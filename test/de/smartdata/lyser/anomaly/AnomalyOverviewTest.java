@@ -63,6 +63,13 @@ public class AnomalyOverviewTest {
         assertEquals(24, new AnomalyOverview(year, year.plusDays(1), "hour").getBuckets().size());
     }
 
+    @Test
+    public void lookbackIsOneBucketBeforeFirst() {
+        LocalDateTime june = LocalDateTime.of(2025, 6, 1, 0, 0);
+        assertEquals(LocalDateTime.of(2025, 5, 31, 0, 0), new AnomalyOverview(june, june.plusMonths(1), "day").getLookbackStart());
+        assertEquals(LocalDateTime.of(2025, 5, 1, 0, 0), new AnomalyOverview(june, june.plusYears(1), "month").getLookbackStart());
+    }
+
     @Test(expected = IllegalArgumentException.class)
     public void givenBucketWithTooManyColumns() {
         new AnomalyOverview(START, START.plusYears(1), "minute");
@@ -129,6 +136,22 @@ public class AnomalyOverviewTest {
     }
 
     @Test
+    public void withoutDetectorsOnlyDataAndGaps() {
+        List<TimeValue> series = new SeriesBuilder().smooth(150).add(60).smooth(THREE_DAYS - 151).build();
+        String[] cells = new AnomalyOverview(START, START.plusDays(3)).project(AnomalyOverview.analyse(series, List.of()));
+        assertArrayEquals(new String[]{"normal", "normal", "normal"}, cells);
+    }
+
+    @Test
+    public void givenThresholdIsUsed() {
+        // The spike changes by about 2.7 per minute, a threshold of 1000 lets it pass
+        List<TimeValue> series = new SeriesBuilder().smooth(150).add(60).smooth(THREE_DAYS - 151).build();
+        String[] cells = new AnomalyOverview(START, START.plusDays(3))
+                .project(AnomalyOverview.analyse(series, List.of(new RateOfChangeDetector(1000.0, null))));
+        assertArrayEquals(new String[]{"normal", "normal", "normal"}, cells);
+    }
+
+    @Test
     public void flatlineOutranksTheJumpsAtItsEdges() {
         String[] cells = categorizeThreeDays(new SeriesBuilder().smooth(100).constant(40, 18).smooth(THREE_DAYS - 140).build());
         assertEquals("flatline", cells[1]);
@@ -138,6 +161,14 @@ public class AnomalyOverviewTest {
     public void dataGapIsMissing() {
         String[] cells = categorizeThreeDays(new SeriesBuilder().smooth(100).gap(20).smooth(THREE_DAYS - 120).build());
         assertArrayEquals(new String[]{"normal", "missing", "normal"}, cells);
+    }
+
+    @Test
+    public void longGapOnlyInBucketsWithValues() {
+        // Last value before the gap on day 2, first value after it on day 4: day 3 has no values
+        String[] cells = new AnomalyOverview(START, START.plusDays(5))
+                .categorize(new SeriesBuilder().smooth(100).gap(2 * 96).smooth(5 * 96 - 292).build());
+        assertArrayEquals(new String[]{"normal", "missing", "nodata", "missing", "normal"}, cells);
     }
 
     @Test
