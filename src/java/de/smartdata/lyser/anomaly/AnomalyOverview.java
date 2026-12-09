@@ -14,18 +14,17 @@ import java.util.List;
  * Divides a period into time buckets and assigns every bucket the most
  * important anomaly category found in a series.
  *
- * Categories, from least to most important: nodata, normal, jump, outlier,
- * flatline, oscillation, missing. A rate of change anomaly that returns
- * (at least three values) is an outlier, a single step is a jump. Flatline and
- * oscillation outrank them, because their edges always trigger rate of change
- * as well.
+ * Categories, from least to most important: nodata, normal, rateofchange,
+ * flatline, oscillation, missing. Flatline and oscillation outrank rate of
+ * change, because their edges always trigger rate of change as well.
  */
 public class AnomalyOverview {
 
     public static final String NODATA = "nodata";
     public static final String NORMAL = "normal";
     public static final String MISSING = "missing";
-    public static final List<String> RANKING = List.of(NODATA, NORMAL, "jump", "outlier",
+    // The category of an anomaly is the type of its detector
+    public static final List<String> RANKING = List.of(NODATA, NORMAL, RateOfChangeDetector.TYPE,
             FlatlineDetector.TYPE, OscillationDetector.TYPE, MISSING);
     /**
      * Steps longer than this multiple of the measure interval are missing values.
@@ -169,7 +168,7 @@ public class AnomalyOverview {
         List<Event> events = runs(series, SeriesStatistics.medianIntervalSeconds(series));
         for (AnomalyDetector curDetector : detectors) {
             for (Anomaly curAnomaly : curDetector.detect(series))
-                events.add(new Event(curAnomaly.getFrom(), curAnomaly.getUntil(), category(curAnomaly)));
+                events.add(new Event(curAnomaly.getFrom(), curAnomaly.getUntil(), curAnomaly.getType()));
         }
         return events;
     }
@@ -257,12 +256,6 @@ public class AnomalyOverview {
 
     public String[] categorize(List<TimeValue> series) {
         return this.project(analyse(series));
-    }
-
-    static String category(Anomaly anomaly) {
-        if (!RateOfChangeDetector.TYPE.equals(anomaly.getType()))
-            return anomaly.getType();
-        return anomaly.getCount() >= 3 ? "outlier" : "jump";
     }
 
     /**

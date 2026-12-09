@@ -85,7 +85,7 @@ public class AnomalyOverviewTest {
         // October has 31 days, the spike on 01.11. 12:30 belongs to the second month
         String[] cells = new AnomalyOverview(START, START.plusMonths(3), "month")
                 .categorize(new SeriesBuilder().smooth(31 * 96 + 50).add(60).smooth(2000).build());
-        assertArrayEquals(new String[]{"normal", "outlier", "nodata"}, cells);
+        assertArrayEquals(new String[]{"normal", "rateofchange", "nodata"}, cells);
     }
 
     @Test
@@ -129,10 +129,10 @@ public class AnomalyOverviewTest {
     }
 
     @Test
-    public void spikeIsOutlierInItsBucket() {
+    public void spikeIsTooFastChangeInItsBucket() {
         // Value 150 is on the second day
         String[] cells = categorizeThreeDays(new SeriesBuilder().smooth(150).add(60).smooth(THREE_DAYS - 151).build());
-        assertArrayEquals(new String[]{"normal", "outlier", "normal"}, cells);
+        assertArrayEquals(new String[]{"normal", "rateofchange", "normal"}, cells);
     }
 
     @Test
@@ -180,7 +180,7 @@ public class AnomalyOverviewTest {
     @Test
     public void moreImportantCategoryWins() {
         assertEquals("normal", AnomalyOverview.worse("nodata", "normal"));
-        assertEquals("outlier", AnomalyOverview.worse("jump", "outlier"));
+        assertEquals("flatline", AnomalyOverview.worse("rateofchange", "flatline"));
         assertEquals("missing", AnomalyOverview.worse("missing", "oscillation"));
     }
 }
